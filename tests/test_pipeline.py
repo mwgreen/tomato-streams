@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lib.cache import MovieCache
 from lib.config import ConfigError, load_config
-from lib.pipeline import match_services, merge_with_previous, run_sync
+from lib.pipeline import match_services, merge_with_previous, resolve_scores, run_sync
 from lib.rottentomatoes import RTError, RTScores
 from lib.tmdb import TMDBError
 
@@ -392,6 +392,47 @@ class PipelineTests(unittest.TestCase):
         out, summary = run_sync(self.cfg, self.tmdb, None, None, self.cache)
         self.assertEqual(len(out["movies"]), 3)
         self.assertTrue(all(m["rt"]["status"] == "not_found" for m in out["movies"]))
+
+
+class WrongOmdbUrlTests(unittest.TestCase):
+    """OMDb's tomatoURL can point at a same-named film; RT search is the second opinion."""
+    WRONG = "https://www.rottentomatoes.com/m/runner_2026_2"
+    RIGHT = "https://www.rottentomatoes.com/m/runner_2026"
+    DETAILS = {"title": "Runner", "year": 2026, "imdb_id": "tt31349844", "kind": "movie"}
+
+    class RT:
+        def __init__(self, found, scored):
+            self.found, self.scored, self.searches, self.fetches = found, scored, [], []
+
+        def search(self, title, year, kind="movie"):
+            self.searches.append(title)
+            return self.found
+
+        def fetch_scores(self, url):
+            self.fetches.append(url)
+            if url in self.scored:
+                return RTScores(url=url, status="ok", critic_score=78, critic_count=68, audience_score=89)
+            return RTScores(url=url, status="no_scores", critic_count=5)
+
+    def resolve(self, rt, **omdb):
+        return resolve_scores(self.DETAILS, None, rt, {"rt_url": self.WRONG, "critic_score": None, **omdb})[0]
+
+    def test_search_replaces_scoreless_omdb_page(self):
+        rt = self.RT(self.RIGHT, {self.RIGHT})
+        scores = self.resolve(rt)
+        self.assertEqual((scores.url, scores.status, scores.critic_score), (self.RIGHT, "ok", 78))
+
+    def test_scoreless_page_is_kept_when_search_has_nothing_better(self):
+        for found, scored in ((None, set()), (self.WRONG, set()), (self.RIGHT, set())):
+            scores = self.resolve(self.RT(found, scored))
+            self.assertEqual((scores.url, scores.status, scores.critic_count), (self.WRONG, "no_scores", 5))
+
+    def test_no_search_when_omdb_page_has_scores_or_url_came_from_search(self):
+        rt = self.RT(self.RIGHT, {self.WRONG, self.RIGHT})
+        self.assertEqual(self.resolve(rt).url, self.WRONG)
+        rt2 = self.RT(self.RIGHT, {self.RIGHT})
+        self.assertEqual(self.resolve(rt2, _reused=True, _from_search=True).url, self.WRONG)
+        self.assertEqual(rt.searches + rt2.searches, [])
 
 
 class HelperTests(unittest.TestCase):

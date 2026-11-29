@@ -159,6 +159,7 @@ def resolve_scores(details: dict, omdb: OMDbClient | None, rt: RottenTomatoesCli
                          "fetched_at": now_iso()}
     fallback_critic = (omdb_info or {}).get("critic_score")
     url = normalize_rt_url((omdb_info or {}).get("rt_url"), kind)
+    from_omdb = bool(url) and not (omdb_info or {}).get("_from_search")
 
     scores = RTScores(url=url, status=STATUS_NOT_FOUND)
     if rt is not None:
@@ -169,6 +170,15 @@ def resolve_scores(details: dict, omdb: OMDbClient | None, rt: RottenTomatoesCli
                 scores = rt.fetch_scores(url)
             else:
                 scores = RTScores(status=STATUS_NOT_FOUND)
+            # OMDb sometimes points at a same-named film's page (e.g. /m/runner_2026_2 for
+            # /m/runner_2026). If its page has no scores, see whether RT search finds another.
+            if from_omdb and not scores.has_scores() and scores.status != STATUS_ERROR:
+                alt = rt.search(title, year, kind)
+                if alt and alt != url:
+                    alt_scores = rt.fetch_scores(alt)
+                    if alt_scores.has_scores():
+                        log.info("RT: %r: using %s from search instead of OMDb's %s", title, alt, url)
+                        scores, fallback_critic = alt_scores, None
         except RTError as exc:
             scores = RTScores(url=url, status=STATUS_ERROR, error=str(exc))
         except Exception as exc:  # noqa: BLE001 - a single bad page must never stop the sync
@@ -201,7 +211,10 @@ def ensure_scores(entry: dict, cache: MovieCache, cfg: Config, omdb: OMDbClient 
         omdb_cached = None
     # Keep a cached RT URL so a transient error does not force a new search.
     if omdb_cached is None and cached and cached.get("url") and cached.get("status") != STATUS_NOT_FOUND:
-        omdb_cached = {"rt_url": cached["url"], "critic_score": None, "fetched_at": now_iso(), "_reused": True}
+        # Only a URL that OMDb supplied is worth second-guessing with a search.
+        omdb_url = normalize_rt_url((entry.get("omdb") or {}).get("rt_url"), entry["details"].get("kind"))
+        omdb_cached = {"rt_url": cached["url"], "critic_score": None, "fetched_at": now_iso(), "_reused": True,
+                       "_from_search": cached["url"] != omdb_url}
 
     scores, omdb_info = resolve_scores(entry["details"], omdb, rt, omdb_cached)
     summary.scores_fetched += 1
