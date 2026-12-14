@@ -126,7 +126,9 @@ def ensure_details(tmdb: TMDBClient, cache: MovieCache, cfg: Config, tmdb_id: in
                    summary: SyncSummary, kind: str = "movie") -> dict | None:
     """Return the cache entry with fresh TMDB details, or None if the movie no longer exists."""
     entry = cache.load(tmdb_id)
-    if (not full and entry.get("details")
+    # Series cached before episode dates were kept are fetched again, whatever their age.
+    current = kind != "tv" or "last_air_date" in (entry.get("details") or {})
+    if (not full and entry.get("details") and current
             and is_fresh(entry.get("details_fetched_at"), cfg.sync.cache_days_providers)):
         summary.details_cached += 1
         return entry
@@ -297,6 +299,9 @@ def build_movie(details: dict, services: list[str], scores: RTScores,
             "episodes": details.get("episodes"),
             "end_year": details.get("end_year"),
             "status": details.get("status"),
+            "last_air_date": details.get("last_air_date"),   # when the latest episode aired
+            "last_episode": details.get("last_episode"),     # {air_date, season, episode, name, type}
+            "next_episode": details.get("next_episode"),     # same shape, or None when none is scheduled
         }
     return {
         "kind": kind,

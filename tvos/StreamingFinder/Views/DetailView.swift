@@ -25,6 +25,9 @@ struct DetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         Text(current.title).font(.system(size: 56, weight: .bold)).lineLimit(2)
                         Text(meta).font(.title3).foregroundStyle(.secondary)
+                        if let episodes = current.episodesLine(today: Filters.isoDay(Date())) {
+                            Text(episodes).font(.callout).foregroundStyle(.secondary)
+                        }
                         HStack(spacing: 40) {
                             VStack(alignment: .leading, spacing: 4) {
                                 ScoreBadge(kind: .critic, rt: current.rt, showCount: true, large: true)
@@ -107,18 +110,21 @@ struct DetailView: View {
         }
     }
 
-    /// One toggle per person: "✓ Matt" when they have seen it.
+    /// One toggle per person: "✓ Matt" when they have seen it. On a series that means caught up:
+    /// the mark turns into "Matt · new episode" when one airs, and a press renews it.
     private var watchedRow: some View {
-        HStack(spacing: 14) {
+        let today = Filters.isoDay(Date())
+        return HStack(spacing: 14) {
             Text("Watched by").foregroundStyle(.secondary)
             if watched.people.isEmpty {
                 Text("add people in Settings").font(.callout).foregroundStyle(.tertiary)
             }
             ForEach(watched.people, id: \.self) { person in
-                let seen = watched.isWatched(current, by: person)
+                let mark = watched.mark(current, by: person, today: today)
                 Button { Task { await watched.toggle(current, person: person) } } label: {
-                    Label(person, systemImage: seen ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(seen ? .green : .primary)
+                    Label(mark == .behind ? "\(person) · new episode" : person,
+                          systemImage: mark == .current ? "checkmark.circle.fill" : mark == .behind ? "arrow.clockwise.circle" : "circle")
+                        .foregroundStyle(mark == .current ? Color.green : mark == .behind ? Color.orange : Color.primary)
                 }
             }
             if let err = watched.lastError { Text(err).font(.caption).foregroundStyle(.orange) }

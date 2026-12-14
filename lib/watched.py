@@ -9,6 +9,10 @@ Stored in data/watched.json:
 Title ids are "<kind>-<tmdb id>", the same ids the front ends use. The watchlist is one
 list for the household, holding movies and series. Each entry keeps the title, year and
 poster so it can still be shown after the title leaves every streaming service.
+
+A mark's date is the day the person marked the title. For a series it means "watched
+everything up to that day": the front ends show the person as caught up until an episode
+airs after it, then as behind. The stored mark stays until it is renewed or removed.
 """
 from __future__ import annotations
 
@@ -74,6 +78,17 @@ class WatchedStore:
             entry["poster"] = poster
         return entry
 
+    @staticmethod
+    def _is_day(value) -> bool:
+        """True for a real calendar day written as YYYY-MM-DD."""
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return False
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return False
+        return True
+
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
@@ -126,10 +141,18 @@ class WatchedStore:
         return self.set_people([p for p in people if p.lower() != n.lower()])
 
     # -- marks ---------------------------------------------------------------
-    def mark(self, title_id, person, watched: bool) -> dict:
+    def mark(self, title_id, person, watched: bool, day=None) -> dict:
+        """Mark a title watched by `person` on `day`, or remove their mark.
+
+        `day` is the viewer's own date (YYYY-MM-DD), since the server's clock may already be
+        on tomorrow; it defaults to today in UTC. Marking again renews the date, which is how
+        someone says they have caught up with a series once more.
+        """
         tid = str(title_id or "").strip()
         if not tid or "-" not in tid:
             raise WatchedError("id must look like movie-123 or tv-123")
+        if day is not None and not self._is_day(day):
+            raise WatchedError("date must look like 2026-12-14")
         n = self._clean_name(person)
         with self.lock:
             data = self._read()
@@ -138,7 +161,7 @@ class WatchedStore:
                 raise WatchedError(f"unknown person {n!r}; add them first")
             marks = data["watched"].setdefault(tid, {})
             if watched:
-                marks.setdefault(match, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                marks[match] = day or datetime.now(timezone.utc).strftime("%Y-%m-%d")
             else:
                 marks.pop(match, None)
             if not marks:

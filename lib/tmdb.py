@@ -173,6 +173,21 @@ def _year(date: str | None) -> int | None:
     return int(date[:4]) if date[:4].isdigit() else None
 
 
+def episode_info(episode: dict | None) -> dict | None:
+    """What the app keeps of TMDB's `last_episode_to_air` / `next_episode_to_air`.
+
+    None when there is no such episode or it has no air date."""
+    if not episode or not episode.get("air_date"):
+        return None
+    return {
+        "air_date": episode.get("air_date"),
+        "season": episode.get("season_number"),
+        "episode": episode.get("episode_number"),
+        "name": episode.get("name") or None,
+        "type": episode.get("episode_type") or None,   # "standard", "finale", "mid_season"
+    }
+
+
 def normalize_details(details: dict, region: str, kind: str = "movie",
                       monetization_types: list[str] | None = None) -> dict:
     """Reduce a TMDB movie or TV details payload to the fields the app stores."""
@@ -183,12 +198,17 @@ def normalize_details(details: dict, region: str, kind: str = "movie",
         original_title = details.get("original_name") or ""
         run_times = [r for r in (details.get("episode_run_time") or []) if r]
         runtime = run_times[0] if run_times else None
+        last_episode = episode_info(details.get("last_episode_to_air"))
         extra = {
             "seasons": details.get("number_of_seasons"),
             "episodes": details.get("number_of_episodes"),
             "end_year": _year(details.get("last_air_date")) if not details.get("in_production") else None,
             "status": details.get("status"),
             "in_production": bool(details.get("in_production")),
+            # The series-level last_air_date can lag the episode's own date by a week.
+            "last_air_date": (last_episode or {}).get("air_date") or details.get("last_air_date") or None,
+            "last_episode": last_episode,
+            "next_episode": episode_info(details.get("next_episode_to_air")),
         }
     else:
         release = details.get("release_date") or ""

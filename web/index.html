@@ -153,6 +153,7 @@
           <option value="combined_desc">Combined average</option>
           <option value="critic_count_desc">Critic review count</option>
           <option value="added_desc">Recently added</option>
+          <option value="latest_desc">Latest episode</option>
           <option value="year_desc">Year (newest)</option>
           <option value="year_asc">Year (oldest)</option>
           <option value="title_asc">Title</option>
@@ -167,6 +168,10 @@
         <button type="button" class="btn" data-wk="movie" aria-pressed="false">Movies</button>
         <button type="button" class="btn" data-wk="tv" aria-pressed="false">Series</button>
       </div>
+      <label class="sort viewer only-watchlist" id="viewer-wrap" hidden title="What this person has watched, or is caught up with, moves to the bottom">
+        <span>Who’s watching</span>
+        <select id="viewer"></select>
+      </label>
       <span id="shown" class="shown"></span>
     </div>
 
@@ -180,6 +185,7 @@
             <th class="col-title sortable" data-sort="title_asc">Title</th>
             <th class="col-year sortable" data-sort="year_desc" data-sort-alt="year_asc">Year</th>
             <th class="col-added sortable" data-sort="added_desc" title="First seen on a checked service">Added</th>
+            <th class="col-latest sortable" data-sort="latest_desc" title="When the most recent episode aired">Latest ep.</th>
             <th class="col-runtime" id="col-runtime">Runtime</th>
             <th class="col-genres">Genres</th>
             <th class="col-score sortable" data-sort="critic_desc" title="Tomatometer">Critics</th>
@@ -208,6 +214,7 @@
     <div class="detail-main">
       <h2 id="detail-title"></h2>
       <p class="detail-meta" id="detail-meta"></p>
+      <p class="detail-added" id="detail-episodes" hidden></p>
       <p class="detail-added" id="detail-added"></p>
       <div class="watch-row" id="detail-watch"></div>
       <div class="detail-scores" id="detail-scores"></div>

@@ -92,7 +92,8 @@ input[type="date"] { width: 100%; padding: 6px 9px; background: var(--bg); borde
 .card.is-watched .poster { opacity: .8; }
 .checks .person { display: flex; align-items: center; gap: 7px; }
 .checks .person .link { margin-left: auto; color: var(--muted); }
-.list .col-added { white-space: nowrap; color: var(--muted); font-size: 13px; }
+.list .col-added, .list .col-latest { white-space: nowrap; color: var(--muted); font-size: 13px; }
+body.kind-movie .list .col-latest { display: none; }
 .checks { display: flex; flex-direction: column; gap: 4px; }
 .checks-compact { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
 .check { display: flex; align-items: center; gap: 7px; font-size: 14px; cursor: pointer; }
@@ -267,6 +268,17 @@ a.badge:hover, a.badge:focus-visible { filter: brightness(1.3); outline: none; b
 .wl-btn-wide[aria-pressed="true"] { border-color: var(--accent-2); }
 .watchlist-row { margin: 0 0 12px; }
 .off-watchlist { opacity: .45; }
+/* Watchlist page: the one-tap "caught up" / "watched" button, and who it is for */
+.done-btn { align-self: flex-start; padding: 3px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 600; background: transparent; border: 1px solid var(--border); color: var(--muted); }
+.done-btn:hover { border-color: var(--muted); color: var(--text); }
+.done-btn[aria-pressed="true"] { background: #14532d; border-color: #22a55b; color: #e8ffe8; }
+.card .done-slot { display: flex; }
+.list .done-slot { display: block; margin-top: 4px; }
+.card .done-slot:empty, .list .done-slot:empty { display: none; }
+.card.is-done .poster, .list-row.is-done .col-poster { opacity: .45; }
+.viewer[hidden] { display: none; }
+.watched-line .behind, .person-chip.behind { color: var(--accent-2); }
+.person-chip.behind { border-color: var(--accent-2); }
 body:not(.kind-watchlist) .only-watchlist { display: none; }
 body.kind-watchlist .not-watchlist, body.kind-watchlist .hide-btn { display: none; }
 .empty { color: var(--muted); text-align: center; padding: 40px 0; }
@@ -341,7 +353,7 @@ body.sidebar-open { overflow: hidden; }
   .content { padding: 12px max(12px, env(safe-area-inset-right)) 40px max(12px, env(safe-area-inset-left)); }
   .toolbar { gap: 8px; }
   .sort span { display: none; }
-  .list .col-runtime, .list .col-genres, .list .col-count, .list .col-year, .list .col-added, .list .col-services, .list .col-actions { display: none; }
+  .list .col-runtime, .list .col-genres, .list .col-count, .list .col-year, .list .col-added, .list .col-latest, .list .col-services, .list .col-actions { display: none; }
   input[type="date"], .row input[type="text"] { font-size: 16px; }
   .list .col-title .sub { display: block; }
   .list .col-title .badges-inline { display: flex; }

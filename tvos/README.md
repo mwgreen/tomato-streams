@@ -86,8 +86,10 @@ Signing uses the paid developer account (team `TA8B32D228`) in atvloadly's
   flips a chip and nothing closes, so several services are several presses. The second
   row holds the single-choice filters as menus (minimum critic and audience score,
   Certified Fresh, genre, year, recently added, sort): click to open, click to pick.
-  Filters are remembered.
-- **Poster** → the title page: scores, description, where it is, and a **Watch on**
+  Filters are remembered. A series card says when its latest episode aired, and the TV
+  Series sort menu has "Latest episode" to put the shows airing now first.
+- **Poster** → the title page: scores, the latest (and next scheduled) episode of a
+  series, description, where it is, and a **Watch on**
   button per service. The first Watch button has focus when the page opens, so
   Play → Play gets you into the show.
 - **Search** tab: type or dictate a title (hold the Siri button).
@@ -96,13 +98,19 @@ Signing uses the paid developer account (team `TA8B32D228`) in atvloadly's
 - **Hide title** on the title page keeps a title out of the grid (local to the Apple TV).
 - **Watchlist**: **Add to Watchlist** on a title page puts a movie or series on the
   list (press again to take it off); a yellow bookmark marks it on its poster. The
-  **Watchlist** tab shows both kinds together, newest addition first, with an All / Movies / Series
+  **Watchlist** tab shows both kinds together, with an All / Movies / Series
   switch on top, and lists entries
   that have left your services with a Remove button. The list is shared with the web
-  app via `serve.py`.
+  app via `serve.py`. Series with the newest episode come first, then movies (newest
+  addition first). **Who's watching** (Everyone, or one person) sends what they have
+  watched, or are caught up with, to the bottom, dimmed; hold the select button on a
+  poster for a menu that marks it for them without opening the title.
 - **Watched by**: add people under Settings → People, mark a title on its page with the
   "Watched by" buttons, and use the "Watched" chip on the Movies / TV tabs to hide what
   a person (or anyone) has seen. The list is shared with the web app via `serve.py`.
+  On a series a mark means caught up as of that day: when a newer episode airs the
+  button turns into "<name> · new episode", the poster says "New for <name>", and a
+  press marks them caught up again.
 
 ## How "Watch on" works, and what to do when it doesn't
 

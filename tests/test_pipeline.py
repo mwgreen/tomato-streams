@@ -71,7 +71,10 @@ class FakeTMDB:
         self.discover_by_provider = {"8|1796": [1, 3, 6], "1899": [1, 2, 4, 5], "15": [5]}
         self.tv = {
             7: {"id": 7, "name": "Severance", "original_name": "Severance", "first_air_date": "2022-02-18",
-                "last_air_date": "2025-03-21", "in_production": True, "status": "Returning Series",
+                "last_air_date": "2025-03-14", "in_production": True, "status": "Returning Series",
+                "last_episode_to_air": {"air_date": "2025-03-21", "season_number": 2, "episode_number": 10,
+                                        "name": "Cold Harbor", "episode_type": "finale", "runtime": 76},
+                "next_episode_to_air": None,
                 "number_of_seasons": 2, "number_of_episodes": 19, "episode_run_time": [50],
                 "overview": "Work-life balance.", "genres": [{"name": "Drama"}], "poster_path": "/sev.jpg",
                 "backdrop_path": "/sevb.jpg", "vote_average": 8.4, "vote_count": 2000, "popularity": 300.0,
@@ -381,12 +384,48 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(sev["end_year"])  # still in production
         self.assertEqual((sev["seasons"], sev["episodes"], sev["runtime"]), (2, 19, 50))
         self.assertEqual(sev["status"], "Returning Series")
+        # the latest episode's own date wins over the series-level last_air_date
+        self.assertEqual(sev["last_air_date"], "2025-03-21")
+        self.assertEqual(sev["last_episode"], {"air_date": "2025-03-21", "season": 2, "episode": 10,
+                                               "name": "Cold Harbor", "type": "finale"})
+        self.assertIsNone(sev["next_episode"])
         self.assertEqual(sev["services"], ["Apple TV"])
         self.assertEqual(sev["rt"]["url"], "https://www.rottentomatoes.com/tv/severance")
         self.assertEqual(sev["rt"]["status"], "ok")
         # TV and movie caches are separate directories
         self.assertTrue((Path(self.tmp.name) / "cache" / "tv" / "7.json").exists())
         self.assertFalse((Path(self.tmp.name) / "cache" / "movies" / "7.json").exists())
+
+    def test_tv_episode_dates(self):
+        tv_cache = MovieCache(Path(self.tmp.name) / "cache", "tv")
+        show = self.tmdb.tv[7]
+        show["next_episode_to_air"] = {"air_date": "2025-03-28", "season_number": 3, "episode_number": 1,
+                                       "name": "", "episode_type": "standard"}
+        sev = run_sync(self.cfg, self.tmdb, self.omdb, self.rt, tv_cache, kind="tv")[0]["movies"][0]
+        self.assertEqual(sev["next_episode"], {"air_date": "2025-03-28", "season": 3, "episode": 1,
+                                               "name": None, "type": "standard"})
+        # no episode object (or one without a date): fall back to the series-level date
+        show["last_episode_to_air"] = {"air_date": None, "season_number": 2, "episode_number": 10}
+        show["next_episode_to_air"] = None
+        sev = run_sync(self.cfg, self.tmdb, self.omdb, self.rt, tv_cache, kind="tv", full=True)[0]["movies"][0]
+        self.assertEqual((sev["last_air_date"], sev["last_episode"], sev["next_episode"]), ("2025-03-14", None, None))
+        # movies carry none of this
+        movie = self.run_it()[0]["movies"][0]
+        self.assertFalse({"last_air_date", "last_episode", "next_episode"} & set(movie))
+
+    def test_tv_details_cached_without_episode_dates_are_refetched(self):
+        tv_cache = MovieCache(Path(self.tmp.name) / "cache", "tv")
+        run_sync(self.cfg, self.tmdb, self.omdb, self.rt, tv_cache, kind="tv")
+        self.tmdb.calls = {"discover": 0, "details": 0}
+        run_sync(self.cfg, self.tmdb, self.omdb, self.rt, tv_cache, kind="tv")
+        self.assertEqual(self.tmdb.calls["details"], 0)   # fresh and complete: cache is used
+        entry = tv_cache.load(7)                          # as written by a sync from before this field
+        for key in ("last_air_date", "last_episode", "next_episode"):
+            del entry["details"][key]
+        tv_cache.save(7, entry)
+        out, _ = run_sync(self.cfg, self.tmdb, self.omdb, self.rt, tv_cache, kind="tv")
+        self.assertEqual(self.tmdb.calls["details"], 1)
+        self.assertEqual(out["movies"][0]["last_air_date"], "2025-03-21")
 
     def test_without_omdb_and_rt(self):
         out, summary = run_sync(self.cfg, self.tmdb, None, None, self.cache)

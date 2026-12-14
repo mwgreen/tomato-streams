@@ -203,7 +203,8 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     raise WatchedError("send {\"add\": name}, {\"remove\": name} or {\"people\": [...]}")
             elif url.path == "/api/watched":
-                payload = self.ctx.watched.mark(body.get("id"), body.get("person"), bool(body.get("watched", True)))
+                payload = self.ctx.watched.mark(body.get("id"), body.get("person"), bool(body.get("watched", True)),
+                                                body.get("date"))
             elif url.path == "/api/watchlist":
                 payload = self.ctx.watched.set_watchlist(body.get("id"), bool(body.get("on", True)), body)
             else:

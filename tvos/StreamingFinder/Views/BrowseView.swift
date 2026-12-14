@@ -54,6 +54,9 @@ struct TitleGrid: View {
     let titles: [Title]
     var trackingSince: String?
     var selectedServices: Set<String> = []
+    /// Watchlist only: who is watching. Titles they are done with are dimmed, and a long press
+    /// on a card marks it for them.
+    var viewers: [String] = []
     @EnvironmentObject var hidden: HiddenStore
     @EnvironmentObject var watched: WatchedStore
 
@@ -63,12 +66,22 @@ struct TitleGrid: View {
     private var thirtyDaysAgo: String { Filters.isoDay(Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()) }
 
     var body: some View {
+        let today = Filters.isoDay(Date())
         LazyVGrid(columns: columns, alignment: .leading, spacing: 56) {
             ForEach(titles) { t in
-                TitleCard(title: t, isNew: isNew(t), isHidden: hidden.contains(t), watchedBy: watched.watchedBy(t),
-                          onWatchlist: watched.isOnWatchlist(t))
+                let done = watched.isDone(t, for: viewers, today: today)
+                TitleCard(title: t, isNew: isNew(t), isHidden: hidden.contains(t), watchedBy: watched.watchedBy(t, today: today),
+                          onWatchlist: watched.isOnWatchlist(t), behind: watched.behindBy(t, today: today), isDone: done,
+                          latestEpisode: t.latestLabel(today: today), quickMark: quickMark(t, done: done))
             }
         }
+    }
+
+    private func quickMark(_ t: Title, done: Bool) -> (label: String, action: () -> Void)? {
+        guard !viewers.isEmpty else { return nil }
+        let who = viewers.joined(separator: " and ")
+        let label = done ? "Unmark for \(who)" : "\(t.isTV ? "Caught up" : "Watched"): \(who)"
+        return (label, { Task { await watched.toggleDone(t, for: viewers) } })
     }
 
     private func isNew(_ t: Title) -> Bool {

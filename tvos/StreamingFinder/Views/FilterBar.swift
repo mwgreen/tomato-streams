@@ -68,7 +68,7 @@ struct FilterBar: View {
                         }
                     }
                     chipMenu(label: "Sort: \(filters.sort.label)", icon: "arrow.up.arrow.down") {
-                        ForEach(SortKey.allCases) { s in
+                        ForEach(SortKey.available(for: kind)) { s in
                             choice(s.label, selected: filters.sort == s) { filters.sort = s }
                         }
                     }

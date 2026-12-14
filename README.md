@@ -138,6 +138,15 @@ service, score coverage and failures. OMDb usage is tracked in
 - **Movies / TV Series** tabs in the header switch between `data/movies.json` and
   `data/tv.json`. Series cards show the run of years (`2022–` while still airing),
   seasons and episode length.
+- **Latest episode.** A series card says when its most recent episode aired
+  ("Latest ep. Dec 13, 2026", or "Final ep." once the series has ended or been
+  cancelled). The detail page adds the episode number and name, whether it was a season
+  or series finale, and the next episode's date when one is scheduled. "Latest episode"
+  in the sort menu (TV Series and Watchlist pages) puts the shows airing now first, and
+  the list view has a matching column. TMDB sends these dates with the rest of a
+  series' details, so they cost no extra requests and are as fresh as the last sync
+  (`last_air_date`, `last_episode` and `next_episode` in `data/tv.json`). An episode
+  that was still upcoming at the last sync counts as the latest once its date arrives.
 - Every card and list row shows a colored badge for **each service the title is included
   with**; the Services filter lists the same badges with counts.
 - **Grid / List** toggle: the list view is a compact sortable table (click the Title,
@@ -197,11 +206,21 @@ service, score coverage and failures. OMDb usage is tracked in
   the household, stored by `serve.py` in `data/watched.json` and shared with the Apple
   TV app. A title that later leaves all your services stays on the list, marked "not
   streaming", until you remove it.
+  The watchlist has its own sort, which starts as "Latest episode": series with the
+  newest episode first, then movies. Pick who is at the screen under **Who's watching**
+  (Everyone, or one person; remembered on that device) and whatever they have watched,
+  or are caught up with, drops to the bottom, dimmed. Each card has a one-tap **Mark
+  caught up** (series) or **Mark watched** (movie) button that marks it for whoever is
+  watching.
 - **Watched by.** Add the people in your household under "Watched by" in the sidebar,
   then on a title's detail page tap a name to mark it watched by them. Tick "Hide
   watched by <name>" to drop everything they have seen from the grid. People and marks
   are stored by `serve.py` in `data/watched.json`, so the Apple TV app and every phone
   see the same list; without a server the browser keeps its own copy.
+  On a series a mark means **caught up as of that day**. When an episode airs after it,
+  the name clears, the card says "New episode for <name>", the series comes back up the
+  watchlist and is no longer hidden by "Hide watched by"; tap the name again once they
+  have watched it. A mark on a movie never clears by itself.
 - Filter, sort and view state lives in the URL hash, so views can be bookmarked. The
   Movies / TV Series tabs carry the current filters across, and the last selections are
   remembered in the browser, so reopening the page brings them back. "Reset filters"

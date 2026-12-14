@@ -12,7 +12,10 @@
   const VIEW_KEY = "smf.view";
   const STATE_KEY = "smf.state";   // last filters/sort, shared by the Movies and TV pages
   const WATCHED_KEY = "smf.watched"; // offline fallback for people, watched marks and the watchlist
+  const VIEWER_KEY = "smf.viewer";   // Watchlist page: who is watching on this device ("" = everyone)
   const VIEWS = ["grid", "list"];
+  // The Watchlist page keeps its own sort (newest episode first unless changed), apart from Movies / TV.
+  const SORT_FIELD = WATCHLIST ? "ws" : "sort";
 
   const $ = (id) => document.getElementById(id);
   const el = {
@@ -38,6 +41,9 @@
   let watched = { people: [], watched: {}, watchlist: {} };
   let watchedApi = true;   // false when there is no server (static hosting): falls back to localStorage
   let visible = [];     // current filtered + sorted list
+  let today = isoToday(); // viewer's date, refreshed with every redraw (the page can stay open for days)
+  let viewer = "";
+  try { viewer = localStorage.getItem(VIEWER_KEY) || ""; } catch { /* ignore */ }
   let rendered = 0;     // how many of `visible` are in the DOM
 
   // ---------------------------------------------------------------------
@@ -51,6 +57,7 @@
     mr: Number(data.ui_defaults.min_critic_reviews ?? 20),
     cf: false, hn: true, g: [], y0: "", y1: "", a0: "", rt: "", sh: false, hw: [],
     wk: "" /* Watchlist page: "" = movies and series, "movie" or "tv" */,
+    ws: "latest_desc" /* Watchlist page: its sort */,
     sort: data.ui_defaults.sort || "critic_desc",
     view: storedView(),
   });
@@ -101,6 +108,7 @@
     if (p.has("rt")) s.rt = p.get("rt");
     if (p.has("sh")) s.sh = p.get("sh") === "1";
     if (p.has("wk")) s.wk = ["movie", "tv"].includes(p.get("wk")) ? p.get("wk") : "";
+    if (p.has("ws")) s.ws = p.get("ws");
     if (p.has("sort")) s.sort = p.get("sort");
     if (p.has("v") && VIEWS.includes(p.get("v"))) s.view = p.get("v");
     return s;
@@ -124,6 +132,7 @@
     if (state.rt) p.set("rt", state.rt);
     if (state.sh) p.set("sh", "1");
     if (state.wk) p.set("wk", state.wk);
+    if (state.ws !== d.ws) p.set("ws", state.ws);
     if (state.sort !== d.sort) p.set("sort", state.sort);
     if (state.view !== "grid") p.set("v", state.view);
     const hash = p.toString();
@@ -156,7 +165,15 @@
   // People & watched marks
   // ---------------------------------------------------------------------
   const titleId = (m) => `${m.kind}-${m.tmdb_id}`;
-  const watchedBy = (m) => Object.keys((watched.watched || {})[titleId(m)] || {});
+  /** person -> the day they marked this title ("" when the day is unknown). */
+  const marksOf = (m) => (watched.watched || {})[titleId(m)] || {};
+  /** A mark on a series means "watched up to that day": it lapses once an episode airs after it.
+   *  Marks on movies, and marks with no day, never lapse. */
+  const markLapsed = (m, day) => m.kind === "tv" && !!day && latestKey(m) > day;
+  /** People who have watched this title and, for a series, missed nothing since. */
+  const watchedBy = (m) => Object.entries(marksOf(m)).filter(([, day]) => !markLapsed(m, day)).map(([p]) => p);
+  /** People who watched this series up to some day, with an episode aired since. */
+  const behindBy = (m) => Object.entries(marksOf(m)).filter(([, day]) => markLapsed(m, day)).map(([p]) => p);
 
   function loadWatchedLocal() {
     try {
@@ -221,23 +238,47 @@
     refresh();
   }
 
-  async function toggleWatched(m, person) {
+  /** Mark a title for some people as of today, or take their marks off. The page follows at once,
+   *  the server right after. */
+  async function setWatched(m, people, on) {
+    if (!people.length) return;
     const id = titleId(m);
-    const now = !watchedBy(m).includes(person);
-    // optimistic update
+    const date = isoToday();   // the viewer's day: the server's clock may already be on tomorrow
     const marks = watched.watched[id] || (watched.watched[id] = {});
-    if (now) marks[person] = new Date().toISOString().slice(0, 10); else delete marks[person];
+    for (const p of people) { if (on) marks[p] = date; else delete marks[p]; }
     if (!Object.keys(marks).length) delete watched.watched[id];
-    renderWatchedRow(m);
-    const remote = await watchedRequest("../api/watched", { id, person, watched: now });
-    if (remote) watched = remote;
+    syncWatchedUi(m);
+    const shown = JSON.stringify(marksOf(m));
+    for (const person of people) {
+      const remote = await watchedRequest("../api/watched", { id, person, watched: on, date });
+      if (remote) { watched = remote; watched.watchlist = watched.watchlist || {}; }
+    }
     saveWatchedLocal();
-    renderWatchedRow(m);
-    for (const node of document.querySelectorAll(`[data-id="${titleId(m)}"] .watched-line`)) node.textContent = watchedLineText(m);
-    for (const node of document.querySelectorAll(`[data-id="${titleId(m)}"]`)) node.classList.toggle("is-watched", watchedBy(m).length > 0);
+    if (JSON.stringify(marksOf(m)) !== shown) syncWatchedUi(m);   // the server saw it differently
   }
 
-  const watchedLineText = (m) => { const w = watchedBy(m); return w.length ? `✓ Watched by ${w.join(", ")}` : ""; };
+  /** A tap on a name: off if they are up to date, otherwise (no mark, or behind) marked as of today. */
+  const toggleWatched = (m, person) => setWatched(m, [person], !watchedBy(m).includes(person));
+
+  /** Bring every card, list row and the open detail page for this title in line with its marks. */
+  function syncWatchedUi(m) {
+    if (WATCHLIST) refresh();   // there the title may also change place
+    else {
+      for (const node of document.querySelectorAll(`[data-id="${titleId(m)}"]`)) {
+        if (node === el.detail) continue;
+        for (const line of node.querySelectorAll(".watched-line")) line.innerHTML = watchedLineHtml(m);
+        node.classList.toggle("is-watched", watchedBy(m).length > 0);
+      }
+    }
+    renderWatchedRow(m);
+  }
+
+  /** "✓ Watched by Matt · New episode for Deb" */
+  function watchedLineHtml(m) {
+    const seen = watchedBy(m), behind = behindBy(m);
+    return [seen.length ? `✓ Watched by ${escapeHtml(seen.join(", "))}` : "",
+            behind.length ? `<span class="behind">New episode for ${escapeHtml(behind.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
+  }
 
   function renderPeople() {
     el.people.innerHTML = watched.people.map((p) => `
@@ -248,15 +289,21 @@
     for (const b of el.people.querySelectorAll(".person-remove")) {
       b.addEventListener("click", (ev) => { ev.preventDefault(); removePerson(b.dataset.person); });
     }
+    renderViewer();
   }
 
   function renderWatchedRow(m) {
     const row = $("detail-watched");
     if (!row || (el.detail.open && el.detail.dataset.id !== titleId(m))) return;
     if (!watched.people.length) { row.innerHTML = `<span class="lbl">Watched by: add people in the sidebar to track who has seen this.</span>`; return; }
-    const seen = watchedBy(m);
-    row.innerHTML = `<span class="lbl">Watched by</span>` + watched.people.map((p) =>
-      `<button type="button" class="person-chip" data-person="${escapeHtml(p)}" aria-pressed="${seen.includes(p)}">${seen.includes(p) ? "✓ " : ""}${escapeHtml(p)}</button>`).join("");
+    const marks = marksOf(m), seen = watchedBy(m), behind = behindBy(m);
+    row.innerHTML = `<span class="lbl">Watched by</span>` + watched.people.map((p) => {
+      const on = seen.includes(p), late = behind.includes(p);
+      const tip = late ? `${p} watched up to ${fmtDate(marks[p])}; an episode has aired since. Click when ${p} has caught up.`
+        : on ? (m.kind === "tv" ? `${p} is caught up${marks[p] ? " as of " + fmtDate(marks[p]) : ""}. Click to undo.` : `Watched by ${p}. Click to undo.`)
+          : (m.kind === "tv" ? `Click when ${p} has watched every episode so far.` : `Click when ${p} has watched this.`);
+      return `<button type="button" class="person-chip${late ? " behind" : ""}" data-person="${escapeHtml(p)}" aria-pressed="${on}" title="${escapeHtml(tip)}">${on ? "✓ " : ""}${escapeHtml(p)}${late ? " · new episode" : ""}</button>`;
+    }).join("") + (m.kind === "tv" ? `<span class="lbl">A name clears when a new episode airs.</span>` : "");
     for (const b of row.querySelectorAll(".person-chip")) b.addEventListener("click", () => toggleWatched(m, b.dataset.person));
   }
 
@@ -312,6 +359,44 @@
     syncWatchlistUi(m);
   }
 
+  // ---------------------------------------------------------------------
+  // Watchlist: who is watching, and what they are done with
+  // ---------------------------------------------------------------------
+  /** The people the Watchlist page is showing for: the one picked under "Who's watching", else everyone. */
+  const viewers = () => (viewer && watched.people.includes(viewer) ? [viewer] : watched.people);
+  /** Done for now: every viewer has watched the movie, or is caught up with the series. */
+  function doneFor(m) {
+    const v = viewers(), seen = watchedBy(m);
+    return v.length > 0 && v.every((p) => seen.includes(p));
+  }
+
+  function renderViewer() {
+    const wrap = $("viewer-wrap"), select = $("viewer");
+    wrap.hidden = !watched.people.length;
+    select.innerHTML = `<option value="">Everyone</option>` + watched.people.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+    select.value = watched.people.includes(viewer) ? viewer : "";
+  }
+
+  /** The one-tap button on Watchlist cards and rows: marks the title for whoever is watching. */
+  function doneButtonHtml(m) {
+    const v = viewers();
+    if (!WATCHLIST || !v.length) return "";
+    const on = doneFor(m), series = m.kind === "tv", who = v.join(" and ");
+    const tip = on ? `Marked for ${who}. Click to undo.`
+      : series ? `Marks ${who} as having watched every episode so far. The series comes back up when a new one airs.`
+        : `Marks this as watched by ${who}.`;
+    const label = series ? (on ? "✓ Caught up" : "Mark caught up") : (on ? "✓ Watched" : "Mark watched");
+    return `<button class="done-btn" type="button" aria-pressed="${on}" title="${escapeHtml(tip)}">${label}</button>`;
+  }
+
+  function toggleDone(m) {
+    const v = viewers();
+    if (!v.length) return;
+    const on = !doneFor(m);
+    // Marking skips viewers who are already up to date, so their dates stay as they are.
+    return setWatched(m, on ? v.filter((p) => !watchedBy(m).includes(p)) : v, on);
+  }
+
   /** Watchlist entries that are no longer in either catalog, as bare titles from what was stored with them. */
   function unavailableTitles(known) {
     const out = [];
@@ -364,6 +449,58 @@
     const d = new Date(iso + "T00:00:00");
     return isNaN(d) ? iso : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   };
+
+  function isoToday() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  /** The newest episode of a series that has aired: {air_date, season, episode, name, type}, or null
+   *  (movies, series without dates). The sync runs about weekly, so an episode it listed as upcoming
+   *  may have aired since; that one then counts as the latest. */
+  function latestEpisode(m) {
+    if (m.kind !== "tv") return null;
+    const next = m.next_episode;
+    if (next && next.air_date && next.air_date <= today) return next;
+    if (m.last_episode && m.last_episode.air_date) return m.last_episode;
+    return m.last_air_date ? { air_date: m.last_air_date } : null;
+  }
+  /** The next scheduled episode, if the sync saw one and its date is still ahead. */
+  function upcomingEpisode(m) {
+    const next = m.kind === "tv" ? m.next_episode : null;
+    return next && next.air_date && next.air_date > today ? next : null;
+  }
+  const latestKey = (m) => (latestEpisode(m) || {}).air_date || "";
+  const seriesOver = (m) => m.status === "Ended" || m.status === "Canceled";
+
+  /** "S4 E8 “Cut”": whatever of the number and the name is known. TMDB's placeholder names
+   *  ("Episode 8") are left out. */
+  function episodeName(e) {
+    const code = e.season != null && e.episode != null ? `S${e.season} E${e.episode}` : "";
+    const name = e.name && !/^episode\s*#?\d+$/i.test(e.name.trim()) ? `“${e.name.trim()}”` : "";
+    return [code, name].filter(Boolean).join(" ");
+  }
+  /** "season finale", "series finale", "mid-season finale" or "". */
+  function episodeKind(m, e) {
+    if (e.type === "mid_season") return "mid-season finale";
+    if (e.type === "finale") return m.status === "Ended" ? "series finale" : "season finale";
+    return "";
+  }
+  /** Card line: "Latest ep. Dec 13, 2026" ("Final ep." once the series is over). */
+  function latestLabel(m) {
+    const e = latestEpisode(m);
+    return e ? `${seriesOver(m) ? "Final" : "Latest"} ep. ${fmtDate(e.air_date)}` : "";
+  }
+  /** Detail page: "Latest episode S4 E8 “Cut” · Sep 16, 2026 (season finale)  ·  Next episode S5 E1 · Jan 5, 2027". */
+  function episodesLine(m) {
+    const describe = (label, e) => {
+      const kind = episodeKind(m, e);
+      return `${label} ${[episodeName(e), fmtDate(e.air_date)].filter(Boolean).join(" · ")}${kind ? ` (${kind})` : ""}`;
+    };
+    const latest = latestEpisode(m), next = upcomingEpisode(m);
+    return [latest ? describe(seriesOver(m) ? "Final episode" : "Latest episode", latest) : "",
+            next ? describe("Next episode", next) : ""].filter(Boolean).join("  ·  ");
+  }
 
   function applyFilters() {
     const q = norm(state.q).trim();
@@ -418,10 +555,22 @@
     year_asc: (a, b) => (a.year ?? 9999) - (b.year ?? 9999) || desc(count(a), count(b)),
     title_asc: (a, b) => a.title.localeCompare(b.title) || desc(count(a), count(b)),
   };
+  // Series only: the Movies page has no such option, and falls back to the default sort if it is carried over.
+  if (KIND !== "movie") {
+    SORTS.latest_desc = (a, b) => latestKey(b).localeCompare(latestKey(a)) || desc(a.rt.critic_score, b.rt.critic_score);
+  }
 
   function refresh() {
+    today = isoToday();
     visible = applyFilters();
-    visible.sort(SORTS[state.sort] || SORTS.critic_desc);
+    const cmp = SORTS[state[SORT_FIELD]] || SORTS.critic_desc;
+    if (WATCHLIST) {
+      // What the viewers have watched, or are caught up with, sinks to the bottom whatever the sort.
+      const done = new Map(visible.map((m) => [m, doneFor(m)]));
+      visible.sort((a, b) => (done.get(a) - done.get(b)) || cmp(a, b));
+    } else {
+      visible.sort(cmp);
+    }
     el.grid.replaceChildren();
     el.listBody.replaceChildren();
     rendered = 0;
@@ -448,8 +597,8 @@
       b.setAttribute("aria-pressed", String(b.dataset.wk === state.wk));
     }
     for (const th of el.list.querySelectorAll("th.sortable")) {
-      th.classList.toggle("sorted", th.dataset.sort === state.sort || th.dataset.sortAlt === state.sort);
-      th.classList.toggle("asc", th.dataset.sortAlt === state.sort);
+      th.classList.toggle("sorted", th.dataset.sort === state[SORT_FIELD] || th.dataset.sortAlt === state[SORT_FIELD]);
+      th.classList.toggle("asc", th.dataset.sortAlt === state[SORT_FIELD]);
     }
     try { localStorage.setItem(VIEW_KEY, state.view); } catch { /* ignore */ }
   }
@@ -556,10 +705,11 @@
 
   function card(m) {
     const node = document.createElement("article");
-    node.className = "card" + (hidden.has(m.tmdb_id) ? " is-hidden" : "") + (watchedBy(m).length ? " is-watched" : "");
+    node.className = "card" + (hidden.has(m.tmdb_id) ? " is-hidden" : "") + (watchedBy(m).length ? " is-watched" : "") + (WATCHLIST && doneFor(m) ? " is-done" : "");
     node.tabIndex = 0;
     node.dataset.id = titleId(m);
     const meta = [yearsLabel(m), lengthLabel(m)].filter(Boolean).join(" · ");
+    const latest = latestLabel(m);
     node.innerHTML = `
       <button class="hide-btn" type="button" title="${hidden.has(m.tmdb_id) ? "Un-hide" : "Hide this title"}" aria-label="Hide">✕</button>
       ${watchlistButtonHtml(m)}
@@ -567,9 +717,11 @@
       <div class="card-body">
         <h3>${escapeHtml(m.title)}${isNew(m) ? `<span class="tag-new" title="Added ${fmtDate(addedKey(m))}">New</span>` : ""}</h3>
         <div class="meta">${meta}</div>
+        ${latest ? `<div class="meta latest" title="${escapeHtml(episodesLine(m))}">${escapeHtml(latest)}</div>` : ""}
         <div class="badges">${watchBadgesHtml(m)}</div>
         <div class="scores">${criticScoreHtml(m.rt, true)}${audienceScoreHtml(m.rt, false)}</div>
-        <div class="watched-line">${watchedLineText(m)}</div>
+        <div class="watched-line">${watchedLineHtml(m)}</div>
+        <div class="done-slot">${doneButtonHtml(m)}</div>
         <div class="genres">${escapeHtml((m.genres || []).join(", "))}</div>
         <p class="overview">${escapeHtml(m.overview || "")}</p>
       </div>`;
@@ -583,14 +735,17 @@
       ev.stopPropagation();
       toggleWatchlist(m);
     });
-    node.addEventListener("click", (ev) => { if (!ev.target.closest("a.badge")) openDetail(m); });
+    node.addEventListener("click", (ev) => {
+      if (ev.target.closest(".done-btn")) toggleDone(m);
+      else if (!ev.target.closest("a.badge")) openDetail(m);
+    });
     node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.target.closest("a.badge, button")) openDetail(m); });
     return node;
   }
 
   function row(m) {
     const node = document.createElement("tr");
-    node.className = "list-row" + (hidden.has(m.tmdb_id) ? " is-hidden" : "") + (watchedBy(m).length ? " is-watched" : "");
+    node.className = "list-row" + (hidden.has(m.tmdb_id) ? " is-hidden" : "") + (watchedBy(m).length ? " is-watched" : "") + (WATCHLIST && doneFor(m) ? " is-done" : "");
     node.tabIndex = 0;
     node.dataset.id = titleId(m);
     node.innerHTML = `
@@ -598,11 +753,13 @@
       <td class="col-title">
         <span class="title">${escapeHtml(m.title)}</span>
         <span class="sub">${[yearsLabel(m), lengthLabel(m), (m.genres || []).slice(0, 2).join(", ")].filter(Boolean).map(escapeHtml).join(" · ")}</span>
-        <span class="watched-line">${watchedLineText(m)}</span>
+        <span class="watched-line">${watchedLineHtml(m)}</span>
+        <span class="done-slot">${doneButtonHtml(m)}</span>
         <div class="badges badges-inline">${watchBadgesHtml(m)}</div>
       </td>
       <td class="col-year">${yearsLabel(m)}</td>
       <td class="col-added">${addedLabel(m)}</td>
+      <td class="col-latest" title="${escapeHtml(episodesLine(m))}">${fmtDate(latestKey(m))}</td>
       <td class="col-runtime">${lengthLabel(m)}</td>
       <td class="col-genres">${escapeHtml((m.genres || []).join(", "))}</td>
       <td class="col-score">${criticScoreHtml(m.rt, false)}</td>
@@ -620,7 +777,10 @@
       ev.stopPropagation();
       toggleWatchlist(m);
     });
-    node.addEventListener("click", (ev) => { if (!ev.target.closest("a.badge")) openDetail(m); });
+    node.addEventListener("click", (ev) => {
+      if (ev.target.closest(".done-btn")) toggleDone(m);
+      else if (!ev.target.closest("a.badge")) openDetail(m);
+    });
     node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.target.closest("a.badge, button")) openDetail(m); });
     return node;
   }
@@ -682,6 +842,9 @@
     const wl = $("detail-watchlist");
     setWatchlistButton(wl, onWatchlist(m));
     wl.onclick = () => toggleWatchlist(m);
+    const episodes = $("detail-episodes");
+    episodes.textContent = episodesLine(m);
+    episodes.hidden = !episodes.textContent;
     renderWatchedRow(m);
     el.detail.showModal();
     el.detail.querySelector(".detail-body").scrollTop = 0;
@@ -768,7 +931,7 @@
     el.runtimeMax.value = state.rt;
     el.showHidden.checked = state.sh;
     for (const cb of el.people.querySelectorAll("input")) cb.checked = state.hw.includes(cb.value);
-    el.sort.value = SORTS[state.sort] ? state.sort : "critic_desc";
+    el.sort.value = SORTS[state[SORT_FIELD]] ? state[SORT_FIELD] : "critic_desc";
   }
 
   function formToState() {
@@ -787,7 +950,7 @@
     state.rt = el.runtimeMax.value;
     state.sh = el.showHidden.checked;
     state.hw = [...el.people.querySelectorAll("input:checked")].map((c) => c.value);
-    state.sort = el.sort.value;
+    state[SORT_FIELD] = el.sort.value;
     el.minCriticOut.textContent = state.mc;
     el.minAudienceOut.textContent = state.ma;
   }
@@ -827,6 +990,11 @@
     for (const b of document.querySelectorAll(".view-toggle [data-view]")) {
       b.addEventListener("click", () => { if (state.view !== b.dataset.view) { state.view = b.dataset.view; refresh(); } });
     }
+    $("viewer").addEventListener("change", (ev) => {
+      viewer = ev.target.value;
+      try { localStorage.setItem(VIEWER_KEY, viewer); } catch { /* ignore */ }
+      refresh();
+    });
     // Watchlist page: all / movies / series
     for (const b of document.querySelectorAll(".kind-toggle [data-wk]")) {
       b.addEventListener("click", () => { if (state.wk !== b.dataset.wk) { state.wk = b.dataset.wk; refresh(); } });
@@ -834,8 +1002,8 @@
     for (const th of el.list.querySelectorAll("th.sortable")) {
       th.addEventListener("click", () => {
         const primary = th.dataset.sort, alt = th.dataset.sortAlt;
-        state.sort = (alt && state.sort === primary) ? alt : primary;
-        el.sort.value = state.sort;
+        state[SORT_FIELD] = (alt && state[SORT_FIELD] === primary) ? alt : primary;
+        el.sort.value = state[SORT_FIELD];
         refresh();
       });
     }
@@ -867,6 +1035,9 @@
     }
     document.title = `Streaming Finder · ${KIND === "tv" ? "TV Series" : WATCHLIST ? "Watchlist" : "Movies"}`;
     document.body.classList.toggle("kind-watchlist", WATCHLIST);
+    document.body.classList.toggle("kind-movie", KIND === "movie");
+    // Safari cannot hide an <option> with CSS, so the series-only sort is taken out on the Movies page.
+    if (KIND === "movie") el.sort.querySelector('option[value="latest_desc"]')?.remove();
     if (KIND === "tv") {
       $("release-legend").textContent = "First aired";
       $("runtime-label").textContent = "Max episode length (minutes)";

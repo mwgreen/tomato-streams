@@ -9,6 +9,10 @@ struct TitleCard: View {
     var isHidden = false
     var watchedBy: [String] = []
     var onWatchlist = false
+    var behind: [String] = []          // people with an episode aired since they watched
+    var isDone = false                 // Watchlist: whoever is watching has seen it all, so it is dimmed
+    var latestEpisode: String? = nil   // "Latest ep. 2026-12-13", series only
+    var quickMark: (label: String, action: () -> Void)? = nil   // Watchlist: long-press menu entry
 
     static let posterWidth: CGFloat = 250
     static var posterHeight: CGFloat { posterWidth * 1.5 }
@@ -32,11 +36,17 @@ struct TitleCard: View {
                     }
             }
             .buttonStyle(.card)
-            .opacity(isHidden ? 0.45 : 1)
+            .opacity(isHidden || isDone ? 0.45 : 1)
+            .contextMenu {
+                if let quickMark { Button(quickMark.label, action: quickMark.action) }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.title).font(.callout.weight(.semibold)).lineLimit(1)
                 Text(title.metaLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let latestEpisode {
+                    Text(latestEpisode).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
                 HStack(spacing: 14) {
                     ScoreBadge(kind: .critic, rt: title.rt)
                     ScoreBadge(kind: .audience, rt: title.rt)
@@ -47,6 +57,10 @@ struct TitleCard: View {
                 if !watchedBy.isEmpty {
                     Label(watchedBy.joined(separator: ", "), systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.green).lineLimit(1)
+                }
+                if !behind.isEmpty {
+                    Label("New for \(behind.joined(separator: ", "))", systemImage: "arrow.clockwise.circle")
+                        .font(.caption).foregroundStyle(.orange).lineLimit(1)
                 }
             }
             .frame(width: Self.posterWidth, alignment: .leading)

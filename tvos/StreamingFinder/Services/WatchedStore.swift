@@ -36,12 +36,29 @@ final class WatchedStore: ObservableObject {
         }
     }
 
-    func watchedBy(_ title: Title) -> [String] {
-        (watched[title.id] ?? [:]).keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    /// Where one person stands with a title. On a series a mark means "watched up to that day":
+    /// `behind` is a mark with an episode aired since.
+    enum Mark { case none, current, behind }
+
+    func mark(_ title: Title, by person: String, today: String) -> Mark {
+        guard let day = watched[title.id]?[person] else { return .none }
+        return title.markIsCurrent(day, today: today) ? .current : .behind
     }
 
-    func isWatched(_ title: Title, by person: String) -> Bool {
-        watched[title.id]?[person] != nil
+    private func names(_ title: Title, _ wanted: Mark, _ today: String) -> [String] {
+        (watched[title.id] ?? [:]).keys.filter { mark(title, by: $0, today: today) == wanted }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// People who have watched the title and, for a series, missed nothing since.
+    func watchedBy(_ title: Title, today: String) -> [String] { names(title, .current, today) }
+
+    /// People who watched the series up to some day, with an episode aired since.
+    func behindBy(_ title: Title, today: String) -> [String] { names(title, .behind, today) }
+
+    /// Done for now: every one of `viewers` has watched the movie or is caught up with the series.
+    func isDone(_ title: Title, for viewers: [String], today: String) -> Bool {
+        !viewers.isEmpty && viewers.allSatisfy { mark(title, by: $0, today: today) == .current }
     }
 
     /// GET /api/watched.
@@ -56,14 +73,32 @@ final class WatchedStore: ObservableObject {
         apply(snap)
     }
 
+    /// A press on a name: off if they are up to date, otherwise (no mark, or behind) marked as of today.
     func toggle(_ title: Title, person: String) async {
-        let now = !isWatched(title, by: person)
+        let today = Filters.isoDay(Date())
+        await setWatched(title, people: [person], on: mark(title, by: person, today: today) != .current)
+    }
+
+    /// Mark the title for `viewers` as of today, or take their marks off if they are all done with it.
+    func toggleDone(_ title: Title, for viewers: [String]) async {
+        let today = Filters.isoDay(Date())
+        if isDone(title, for: viewers, today: today) {
+            await setWatched(title, people: viewers, on: false)
+        } else {   // leave the dates of those already up to date alone
+            await setWatched(title, people: viewers.filter { mark(title, by: $0, today: today) != .current }, on: true)
+        }
+    }
+
+    private func setWatched(_ title: Title, people: [String], on: Bool) async {
+        let today = Filters.isoDay(Date())   // this Apple TV's day: the server's clock may be on tomorrow
         // optimistic
         var marks = watched[title.id] ?? [:]
-        if now { marks[person] = Filters.isoDay(Date()) } else { marks[person] = nil }
+        for person in people { marks[person] = on ? today : nil }
         watched[title.id] = marks.isEmpty ? nil : marks
         persist()
-        await post("api/watched", ["id": title.id, "person": person, "watched": now])
+        for person in people {
+            await post("api/watched", ["id": title.id, "person": person, "watched": on, "date": today])
+        }
     }
 
     func isOnWatchlist(_ title: Title) -> Bool {

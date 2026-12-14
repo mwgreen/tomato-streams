@@ -147,6 +147,28 @@ class ServeTests(unittest.TestCase):
         for bad in ("x", "movie-", "book-1", "movie-1/../x", None):
             self.assertEqual(self.post("/api/watchlist", {"id": bad})[0], 400)
 
+    def test_watched_marks_are_dated(self):
+        self.post("/api/people", {"people": ["Matt", "Deb"]})
+        # the viewer's own date is stored; without one the server uses today
+        status, body = self.post("/api/watched", {"id": "tv-7", "person": "Matt", "date": "2020-01-02"})
+        self.assertEqual((status, body["watched"]["tv-7"]), (200, {"Matt": "2020-01-02"}))
+        # marking again renews the date: caught up with the series once more
+        body = self.post("/api/watched", {"id": "tv-7", "person": "matt", "date": "2020-03-04"})[1]
+        self.assertEqual(body["watched"]["tv-7"], {"Matt": "2020-03-04"})
+        body = self.post("/api/watched", {"id": "tv-7", "person": "Matt"})[1]
+        self.assertGreater(body["watched"]["tv-7"]["Matt"], "2020-03-04")
+        # each person has their own date
+        body = self.post("/api/watched", {"id": "tv-7", "person": "Deb", "date": "2020-05-06"})[1]
+        self.assertEqual(body["watched"]["tv-7"]["Deb"], "2020-05-06")
+        self.assertGreater(body["watched"]["tv-7"]["Matt"], "2020-05-06")
+        # real dates only, and a bad one changes nothing
+        for bad in ("today", "2026-13-40", "2026-1-2", 20261214, ""):
+            self.assertEqual(self.post("/api/watched", {"id": "tv-7", "person": "Deb", "date": bad})[0], 400, bad)
+        self.assertEqual(self.get("/api/watched")[1]["watched"]["tv-7"]["Deb"], "2020-05-06")
+        # a date sent with an unmark is ignored
+        body = self.post("/api/watched", {"id": "tv-7", "person": "Deb", "watched": False, "date": "2020-07-08"})[1]
+        self.assertEqual(list(body["watched"]["tv-7"]), ["Matt"])
+
     def test_ping(self):
         status, body = self.get("/api/ping")
         self.assertEqual(status, 200)

@@ -23,6 +23,27 @@ struct RTScores: Codable, Hashable {
     var isCertified: Bool { certifiedFresh ?? false }
 }
 
+/// An episode of a series as written by sync.py: `last_episode` and `next_episode`.
+struct EpisodeInfo: Codable, Hashable {
+    var airDate: String?
+    var season: Int?
+    var episode: Int?
+    var name: String?
+    var type: String?    // "standard", "finale" or "mid_season"
+
+    /// "S4 E8 “Cut”": whatever of the number and the name is known. TMDB's placeholder
+    /// names ("Episode 8") are left out.
+    var label: String {
+        var parts: [String] = []
+        if let season, let episode { parts.append("S\(season) E\(episode)") }
+        if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty,
+           name.range(of: #"^episode\s*#?\d+$"#, options: [.regularExpression, .caseInsensitive]) == nil {
+            parts.append("“\(name)”")
+        }
+        return parts.joined(separator: " ")
+    }
+}
+
 /// One movie or series from data/movies.json or data/tv.json.
 /// Decoded with `.convertFromSnakeCase`, so `tmdb_id` -> `tmdbId` etc.
 struct Title: Codable, Hashable, Identifiable {
@@ -39,6 +60,9 @@ struct Title: Codable, Hashable, Identifiable {
     var episodes: Int?
     var endYear: Int?
     var status: String?
+    var lastAirDate: String?
+    var lastEpisode: EpisodeInfo?
+    var nextEpisode: EpisodeInfo?
     var genres: [String]
     var poster: String?
     var posterLarge: String?
@@ -71,6 +95,10 @@ struct Title: Codable, Hashable, Identifiable {
         episodes = try c.decodeIfPresent(Int.self, forKey: .episodes)
         endYear = try c.decodeIfPresent(Int.self, forKey: .endYear)
         status = try c.decodeIfPresent(String.self, forKey: .status)
+        // Newer than the rest of the file: a shape this build does not expect must not sink the catalog.
+        lastAirDate = try? c.decodeIfPresent(String.self, forKey: .lastAirDate)
+        lastEpisode = try? c.decodeIfPresent(EpisodeInfo.self, forKey: .lastEpisode)
+        nextEpisode = try? c.decodeIfPresent(EpisodeInfo.self, forKey: .nextEpisode)
         genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
         poster = try c.decodeIfPresent(String.self, forKey: .poster)
         posterLarge = try c.decodeIfPresent(String.self, forKey: .posterLarge)
@@ -108,6 +136,52 @@ struct Title: Codable, Hashable, Identifiable {
     }
 
     var metaLine: String { [yearsLabel, lengthLabel].filter { !$0.isEmpty }.joined(separator: " · ") }
+
+    // MARK: episodes (series only)
+
+    var isOver: Bool { status == "Ended" || status == "Canceled" }
+
+    /// The newest episode that has aired, nil for movies and series without dates. The sync runs
+    /// about weekly, so an episode it listed as upcoming may have aired since; that one then
+    /// counts as the latest. `today` is an ISO day (`Filters.isoDay`).
+    func latestEpisode(today: String) -> EpisodeInfo? {
+        guard isTV else { return nil }
+        if let next = nextEpisode, let date = next.airDate, date <= today { return next }
+        if let last = lastEpisode, last.airDate != nil { return last }
+        return lastAirDate.map { EpisodeInfo(airDate: $0) }
+    }
+
+    /// The next scheduled episode, if the sync saw one and its date is still ahead.
+    func upcomingEpisode(today: String) -> EpisodeInfo? {
+        guard isTV, let next = nextEpisode, let date = next.airDate, date > today else { return nil }
+        return next
+    }
+
+    /// Whether a "watched" mark made on `day` still stands. On a series a mark means "watched up
+    /// to that day", so it lapses once an episode airs after it. Marks on movies, and marks with
+    /// no day, never lapse.
+    func markIsCurrent(_ day: String, today: String) -> Bool {
+        guard isTV, !day.isEmpty, let latest = latestEpisode(today: today)?.airDate else { return true }
+        return latest <= day
+    }
+
+    /// Card line: "Latest ep. 2026-12-13" ("Final ep." once the series is over).
+    func latestLabel(today: String) -> String? {
+        latestEpisode(today: today)?.airDate.map { "\(isOver ? "Final" : "Latest") ep. \($0)" }
+    }
+
+    /// Title page: "Latest episode S4 E8 “Cut” · 2026-09-16 (season finale)   ·   Next episode S5 E1 · 2027-01-05".
+    func episodesLine(today: String) -> String? {
+        func describe(_ heading: String, _ e: EpisodeInfo) -> String {
+            let body = [e.label, e.airDate ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            let kind: String? = e.type == "mid_season" ? "mid-season finale"
+                : e.type == "finale" ? (status == "Ended" ? "series finale" : "season finale") : nil
+            return "\(heading) \(body)" + (kind.map { " (\($0))" } ?? "")
+        }
+        let parts = [latestEpisode(today: today).map { describe(isOver ? "Final episode" : "Latest episode", $0) },
+                     upcomingEpisode(today: today).map { describe("Next episode", $0) }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "   ·   ")
+    }
 
     /// ISO date for release comparisons, falling back to the year.
     var releaseKey: String? { releaseDate ?? year.map { "\($0)-01-01" } }
@@ -176,8 +250,12 @@ extension JSONDecoder {
 // MARK: - Filters
 
 enum SortKey: String, CaseIterable, Codable, Identifiable {
-    case critic, audience, combined, reviews, added, newest, oldest, title
+    case critic, audience, combined, reviews, added, latest, newest, oldest, title
     var id: String { rawValue }
+
+    /// The sorts offered for a kind: "Latest episode" only makes sense for series.
+    static func available(for kind: Kind) -> [SortKey] { allCases.filter { kind == .tv || $0 != .latest } }
+
     var label: String {
         switch self {
         case .critic: return "Critic score"
@@ -185,6 +263,7 @@ enum SortKey: String, CaseIterable, Codable, Identifiable {
         case .combined: return "Combined"
         case .reviews: return "Review count"
         case .added: return "Recently added"
+        case .latest: return "Latest episode"
         case .newest: return "Newest"
         case .oldest: return "Oldest"
         case .title: return "Title"
@@ -227,6 +306,7 @@ struct Filters: Codable, Equatable {
     func apply(_ titles: [Title], hidden: Set<String>, showHidden: Bool, hideNoScore: Bool,
                query: String = "", watched: [String: [String: String]] = [:]) -> [Title] {
         let search = TitleSearch(query)
+        let today = Self.isoDay(Date())
         let onlyService: Set<String>? = services.isEmpty ? nil : services
         let yearKey = yearFrom.map { "\($0)-01-01" }
         let addedKeyMin: String? = addedWithinDays.flatMap { days in
@@ -234,7 +314,8 @@ struct Filters: Codable, Equatable {
         }
         var out = titles.filter { t in
             if hidden.contains(t.id) && !showHidden { return false }
-            if !hideWatchedBy.isEmpty, let marks = watched[t.id], marks.keys.contains(where: { hideWatchedBy.contains($0) }) { return false }
+            if !hideWatchedBy.isEmpty, let marks = watched[t.id],
+               marks.contains(where: { hideWatchedBy.contains($0.key) && t.markIsCurrent($0.value, today: today) }) { return false }
             if !services.isEmpty, !t.services.contains(where: { services.contains($0) }) { return false }
             if hideNoScore && !t.rt.hasScores { return false }
             if minCritic > 0 && (t.rt.criticScore ?? -1) < minCritic { return false }
@@ -261,6 +342,9 @@ struct Filters: Codable, Equatable {
             case .reviews: return count(a) == count(b) ? (a.rt.criticScore ?? -1) > (b.rt.criticScore ?? -1) : count(a) > count(b)
             case .added:
                 let x = a.addedKey(services: onlyService) ?? "", y = b.addedKey(services: onlyService) ?? ""
+                return x == y ? (a.rt.criticScore ?? -1) > (b.rt.criticScore ?? -1) : x > y
+            case .latest:
+                let x = a.latestEpisode(today: today)?.airDate ?? "", y = b.latestEpisode(today: today)?.airDate ?? ""
                 return x == y ? (a.rt.criticScore ?? -1) > (b.rt.criticScore ?? -1) : x > y
             case .newest: return desc(a.year, b.year) ?? (count(a) > count(b))
             case .oldest: return (a.year ?? 9999) == (b.year ?? 9999) ? count(a) > count(b) : (a.year ?? 9999) < (b.year ?? 9999)
